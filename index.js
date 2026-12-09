@@ -16,43 +16,56 @@ function needDatabase(req, res, next) {
   next();
 }
 
+// MariaDB menyimpan boolean sebagai 0/1; API tetap mengembalikan true/false.
+const toNote = (row) => ({ ...row, done: Boolean(row.done) });
+
+// MariaDB menganggap '1abc' sama dengan 1, jadi id harus dicek sebelum dipakai di query.
+app.param('id', (req, res, next, id) => {
+  if (!/^\d+$/.test(id)) return res.status(404).json({ error: 'tidak ditemukan' });
+  next();
+});
+
 // Cek sambungan database dan versi migrasi terakhir.
 app.get('/health', needDatabase, async (req, res) => {
-  const { rows } = await pool.query(
-    'SELECT name FROM pgmigrations ORDER BY id DESC LIMIT 1',
+  const rows = await pool.query(
+    'SELECT name FROM schema_migrations ORDER BY id DESC LIMIT 1',
   );
   res.json({ ok: true, migration: rows[0]?.name ?? null });
 });
 
 app.get('/notes', needDatabase, async (req, res) => {
-  const { rows } = await pool.query('SELECT * FROM notes ORDER BY id');
-  res.json(rows);
+  const rows = await pool.query('SELECT * FROM notes ORDER BY id');
+  res.json(rows.map(toNote));
 });
 
 app.post('/notes', needDatabase, async (req, res) => {
   const text = String(req.body?.text ?? '').trim();
   if (!text) return res.status(400).json({ error: 'text wajib diisi' });
-  const { rows } = await pool.query(
-    'INSERT INTO notes (text) VALUES ($1) RETURNING *',
+  const rows = await pool.query(
+    'INSERT INTO notes (text) VALUES (?) RETURNING *',
     [text],
   );
-  res.status(201).json(rows[0]);
+  res.status(201).json(toNote(rows[0]));
 });
 
 app.patch('/notes/:id', needDatabase, async (req, res) => {
-  const { rows } = await pool.query(
-    'UPDATE notes SET done = $1 WHERE id = $2 RETURNING *',
-    [req.body?.done === true, req.params.id],
-  );
+  // MariaDB belum mendukung UPDATE ... RETURNING di versi LTS, jadi dibaca ulang.
+  await pool.query('UPDATE notes SET done = ? WHERE id = ?', [
+    req.body?.done === true,
+    req.params.id,
+  ]);
+  const rows = await pool.query('SELECT * FROM notes WHERE id = ?', [
+    req.params.id,
+  ]);
   if (!rows[0]) return res.status(404).json({ error: 'tidak ditemukan' });
-  res.json(rows[0]);
+  res.json(toNote(rows[0]));
 });
 
 app.delete('/notes/:id', needDatabase, async (req, res) => {
-  const { rowCount } = await pool.query('DELETE FROM notes WHERE id = $1', [
+  const { affectedRows } = await pool.query('DELETE FROM notes WHERE id = ?', [
     req.params.id,
   ]);
-  res.status(rowCount ? 204 : 404).end();
+  res.status(affectedRows ? 204 : 404).end();
 });
 
 // Express 5 meneruskan error dari handler async ke sini.
